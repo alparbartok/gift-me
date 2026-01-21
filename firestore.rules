@@ -1,0 +1,282 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===== HELPER FUNCTIONS =====
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return request.auth.uid == userId;
+    }
+
+    function isNotOwner(userId) {
+      return request.auth.uid != userId;
+    }
+
+    // Check if there's an accepted connection between current user and target
+    function isConnection(targetUserId) {
+      let uid = request.auth.uid;
+      let connectionId1 = uid < targetUserId ? uid + '_' + targetUserId : targetUserId + '_' + uid;
+      return exists(/databases/$(database)/documents/connections/$(connectionId1))
+        && get(/databases/$(database)/documents/connections/$(connectionId1)).data.status == 'accepted';
+    }
+
+    // ===== USERS COLLECTION =====
+
+    match /users/{userId} {
+      // Anyone authenticated can read basic user profile
+      allow read: if isAuthenticated();
+
+      // Only the user can write their own profile
+      allow create: if isOwner(userId);
+      allow update: if isOwner(userId);
+      allow delete: if isOwner(userId);
+
+      // ===== NOTIFICATIONS SUBCOLLECTION =====
+      match /notifications/{notificationId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      // ===== THANK YOU NOTES SUBCOLLECTION =====
+      // Stored under the RECEIVER (toUserId) for efficient querying
+      match /thankYouNotes/{noteId} {
+        // Receiver can read their received thank yous
+        allow read: if isOwner(userId);
+
+        // Sender can also read (to verify they sent it)
+        allow read: if isAuthenticated()
+          && resource.data.fromUserId == request.auth.uid;
+
+        // Only authenticated users can create thank yous
+        // Must be the sender (fromUserId)
+        allow create: if isAuthenticated()
+          && request.resource.data.fromUserId == request.auth.uid
+          && request.resource.data.toUserId == userId;
+
+        // Thank yous are permanent - no updates or deletes
+        allow update, delete: if false;
+      }
+    }
+
+    // ===== WISHLISTS COLLECTION =====
+
+    match /wishlists/{wishlistId} {
+      // Owner can read/write their wishlists
+      allow read, write: if isAuthenticated()
+        && resource.data.userId == request.auth.uid;
+
+      // Allow creation if userId matches authenticated user
+      allow create: if isAuthenticated()
+        && request.resource.data.userId == request.auth.uid;
+
+      // ===== WISHLIST ITEMS SUBCOLLECTION =====
+      match /items/{itemId} {
+        // Owner can do everything with their own items
+        allow read, write: if isAuthenticated()
+          && get(/databases/$(database)/documents/wishlists/$(wishlistId)).data.userId == request.auth.uid;
+
+        // Connections can read items (for viewing shared wishlists)
+        allow read: if isAuthenticated()
+          && isConnection(get(/databases/$(database)/documents/wishlists/$(wishlistId)).data.userId);
+
+        // Public wishlists - anyone authenticated can read
+        // (We check privacy level in the app logic for simplicity)
+        allow read: if isAuthenticated();
+      }
+    }
+
+    // ===== RESERVATIONS COLLECTION =====
+    // THIS IS THE KEY TO HIDDEN RESERVATIONS
+    // Stored separately so we can deny the wishlist owner from reading
+    // Exception: Owner can read when they mark an item as received (for reveal)
+
+    match /reservations/{reservationId} {
+      // Friends/connections can read to see what's reserved
+      // Owner can also read (UI controls visibility based on surprise mode)
+      allow read: if isAuthenticated()
+        && (
+          isOwner(resource.data.wishlistOwnerId)  // Owner can read for reveal feature
+          || (
+            isNotOwner(resource.data.wishlistOwnerId)
+            && (
+              isConnection(resource.data.wishlistOwnerId)
+              || resource.data.reservedBy == request.auth.uid
+            )
+          )
+        );
+
+      // List query - used when viewing someone's wishlist to get all reservations
+      allow list: if isAuthenticated()
+        && request.query.limit <= 100;
+
+      // Create: Authenticated users who are NOT the wishlist owner
+      allow create: if isAuthenticated()
+        && isNotOwner(request.resource.data.wishlistOwnerId)
+        && request.resource.data.reservedBy == request.auth.uid
+        && isConnection(request.resource.data.wishlistOwnerId);
+
+      // Update: Only the person who made the reservation
+      allow update: if isAuthenticated()
+        && resource.data.reservedBy == request.auth.uid;
+
+      // Delete: Only the person who made the reservation
+      allow delete: if isAuthenticated()
+        && resource.data.reservedBy == request.auth.uid;
+    }
+
+    // ===== MONEY GIFTS COLLECTION =====
+    // Same hidden logic as reservations
+    // Exception: Owner can read for reveal feature when item is received
+
+    match /moneyGifts/{giftId} {
+      // Friends/connections can read to coordinate
+      // Owner can also read (UI controls visibility based on surprise mode)
+      allow read: if isAuthenticated()
+        && (
+          isOwner(resource.data.wishlistOwnerId)  // Owner can read for reveal feature
+          || (
+            isNotOwner(resource.data.wishlistOwnerId)
+            && (
+              isConnection(resource.data.wishlistOwnerId)
+              || resource.data.contributorId == request.auth.uid
+            )
+          )
+        );
+
+      allow create: if isAuthenticated()
+        && isNotOwner(request.resource.data.wishlistOwnerId)
+        && request.resource.data.contributorId == request.auth.uid;
+
+      allow update, delete: if isAuthenticated()
+        && resource.data.contributorId == request.auth.uid;
+    }
+
+    // ===== CONNECTIONS COLLECTION =====
+
+    match /connections/{connectionId} {
+      // Both users in the connection can read
+      allow read: if isAuthenticated()
+        && request.auth.uid in resource.data.userIds;
+
+      // List connections where user is a participant
+      allow list: if isAuthenticated();
+
+      // Create: Either user can initiate
+      allow create: if isAuthenticated()
+        && request.auth.uid in request.resource.data.userIds
+        && request.resource.data.initiatedBy == request.auth.uid;
+
+      // Update: Either user can update (accept/reject)
+      allow update: if isAuthenticated()
+        && request.auth.uid in resource.data.userIds;
+
+      // Delete: Either user can delete
+      allow delete: if isAuthenticated()
+        && request.auth.uid in resource.data.userIds;
+    }
+
+    // ===== GROUPS COLLECTION =====
+
+    match /groups/{groupId} {
+      // Members can read
+      allow read: if isAuthenticated()
+        && request.auth.uid in resource.data.memberIds;
+
+      // List groups
+      allow list: if isAuthenticated();
+
+      // Create: Any authenticated user
+      allow create: if isAuthenticated()
+        && request.resource.data.createdBy == request.auth.uid
+        && request.auth.uid in request.resource.data.memberIds;
+
+      // Update: Only owner or admins can update
+      allow update: if isAuthenticated()
+        && request.auth.uid in resource.data.memberIds
+        && (
+          resource.data.members[request.auth.uid].role == 'owner'
+          || resource.data.members[request.auth.uid].role == 'admin'
+        );
+
+      // Delete: Only owner can delete
+      allow delete: if isAuthenticated()
+        && resource.data.members[request.auth.uid].role == 'owner';
+
+      // ===== GIFT EXCHANGES SUBCOLLECTION =====
+      // Stored under groups: groups/{groupId}/exchanges/{exchangeId}
+      match /exchanges/{exchangeId} {
+
+        // Helper: Check if user is a group member
+        function isGroupMember() {
+          return request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds;
+        }
+
+        // Helper: Check if user is group admin or owner
+        function isGroupAdminOrOwner() {
+          let group = get(/databases/$(database)/documents/groups/$(groupId)).data;
+          return group.members[request.auth.uid].role == 'owner'
+            || group.members[request.auth.uid].role == 'admin';
+        }
+
+        // Helper: Check if user is exchange creator
+        function isExchangeCreator() {
+          return resource.data.createdBy == request.auth.uid;
+        }
+
+        // Helper: Check if user is group owner
+        function isGroupOwner() {
+          return get(/databases/$(database)/documents/groups/$(groupId)).data.members[request.auth.uid].role == 'owner';
+        }
+
+        // Read: Group members only
+        allow read: if isAuthenticated() && isGroupMember();
+
+        // Create: Group admins/owners only, must set self as creator
+        allow create: if isAuthenticated()
+          && isGroupAdminOrOwner()
+          && request.resource.data.createdBy == request.auth.uid;
+
+        // Update: Exchange creator or group admin/owner
+        // OR: Group member updating only their participant entry or leaving
+        allow update: if isAuthenticated()
+          && isGroupMember()
+          && (
+            // Creator or admin can update anything
+            isExchangeCreator()
+            || isGroupAdminOrOwner()
+            // Regular members can only update specific fields
+            || (
+              // Can only add/update their own participant entry
+              request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['participants', 'updatedAt'])
+            )
+          );
+
+        // Delete: Exchange creator or group owner only
+        allow delete: if isAuthenticated()
+          && (isExchangeCreator() || isGroupOwner());
+      }
+    }
+
+    // ===== SHARE CODES COLLECTION =====
+
+    match /shareCodes/{code} {
+      // Anyone authenticated can read (to resolve share codes)
+      allow read: if isAuthenticated();
+
+      // Only the user who owns the code can write
+      allow create: if isAuthenticated()
+        && request.resource.data.userId == request.auth.uid;
+
+      allow update: if isAuthenticated()
+        && resource.data.userId == request.auth.uid;
+
+      allow delete: if isAuthenticated()
+        && resource.data.userId == request.auth.uid;
+    }
+  }
+}

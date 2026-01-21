@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "161927873128",
+    "project_id": "gift-me-dc296",
+    "storage_bucket": "gift-me-dc296.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:161927873128:android:62ee160b77766f117931dd",
+        "android_client_info": {
+          "package_name": "com.giftmeapp.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCwMWaza2NE2yZ1k498kGnnfq8s7esu4KY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
